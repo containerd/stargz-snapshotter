@@ -328,23 +328,29 @@ func (r *reader) initRootNode(fsID string) error {
 
 func (r *reader) initNodes(tr io.Reader) error {
 	dec := json.NewDecoder(tr)
+	sawEntries := false
 	for {
 		t, err := dec.Token()
 		if err != nil {
 			return fmt.Errorf("failed to get JSON token: %w", err)
 		}
 		if ele, ok := t.(string); ok {
-			if ele == "version" {
-				continue
-			}
 			if ele == "entries" {
-				continue
+				sawEntries = true
 			}
+			continue
 		}
 		if de, ok := t.(json.Delim); ok {
 			if de.String() == "[" {
 				break
 			}
+		}
+		if sawEntries && t == nil {
+			// A layer without any entries (e.g. an empty layer) has
+			// "entries": null instead of an empty array. There is nothing to
+			// parse in that case; the root node has already been created by
+			// initRootNode.
+			return nil
 		}
 	}
 	md := make(map[uint32]*metadataEntry)

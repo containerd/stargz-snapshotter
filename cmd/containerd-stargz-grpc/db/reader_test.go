@@ -19,6 +19,7 @@ package db
 import (
 	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/containerd/stargz-snapshotter/fs/layer"
@@ -26,6 +27,7 @@ import (
 	"github.com/containerd/stargz-snapshotter/metadata"
 	"github.com/containerd/stargz-snapshotter/metadata/testutil"
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sync/errgroup"
 )
 
 func TestReader(t *testing.T) {
@@ -150,4 +152,30 @@ type testableReadCloser struct {
 func (r *testableReadCloser) Close() error {
 	r.closeFn()
 	return r.TestableReader.Close()
+}
+
+// An eStargz layer with no entries at all (e.g. an empty layer produced by a
+// no-op build step) has "entries": null in its TOC instead of an empty array.
+// initNodes must treat it as a layer with zero entries rather than failing
+// with "failed to get JSON token: EOF".
+func TestInitNodesEmptyEntries(t *testing.T) {
+	f, err := os.CreateTemp("", "readertestdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	f.Close()
+	d, err := bolt.Open(f.Name(), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	r := &reader{db: d, initG: new(errgroup.Group)}
+	if err := r.initRootNode("testfs"); err != nil {
+		t.Fatalf("failed to init root node: %v", err)
+	}
+	if err := r.initNodes(strings.NewReader(`{"version":1,"entries":null}`)); err != nil {
+		t.Fatalf("initNodes on empty entries: %v", err)
+	}
 }
