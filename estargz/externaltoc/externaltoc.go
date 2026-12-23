@@ -34,6 +34,7 @@ import (
 	"sync"
 
 	"github.com/containerd/stargz-snapshotter/estargz"
+	"github.com/containerd/stargz-snapshotter/estargz/internal/gzipreuse"
 	digest "github.com/opencontainers/go-digest"
 )
 
@@ -70,6 +71,9 @@ func (gc *GzipCompressor) WriteTOCTo(w io.Writer) (int, error) {
 }
 
 func (gc *GzipCompressor) Writer(w io.Writer) (estargz.WriteFlushCloser, error) {
+	if dst, ok := gzipreuse.For[*GzipCompressor, *GzipCompression](w); ok {
+		return dst.Open(gc.compressionLevel)
+	}
 	return gzip.NewWriterLevel(w, gc.compressionLevel)
 }
 

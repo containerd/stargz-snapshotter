@@ -33,6 +33,7 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/containerd/stargz-snapshotter/estargz/internal/gzipreuse"
 	digest "github.com/opencontainers/go-digest"
 )
 
@@ -61,6 +62,9 @@ type GzipCompressor struct {
 }
 
 func (gc *GzipCompressor) Writer(w io.Writer) (WriteFlushCloser, error) {
+	if dst, ok := gzipreuse.For[*GzipCompressor, *gzipCompression](w); ok {
+		return dst.Open(gc.compressionLevel)
+	}
 	return gzip.NewWriterLevel(w, gc.compressionLevel)
 }
 
