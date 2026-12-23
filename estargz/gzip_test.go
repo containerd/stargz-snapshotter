@@ -23,9 +23,11 @@
 package estargz
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"testing"
 )
 
@@ -58,6 +60,52 @@ func TestGzipEStargz(t *testing.T) {
 func gzipControllerWithLevel(compressionLevel int) TestingControllerFactory {
 	return func() TestingController {
 		return &gzipController{&GzipCompressor{compressionLevel}, &GzipDecompressor{}}
+	}
+}
+
+func TestBuildGzipReuse(t *testing.T) {
+	// The test controller creates a fresh gzip writer for every stream.
+	// Compare the entire blob, including headers and the final short tail.
+	data, _ := sampleTar(t, 32, 5000, compressibleContent)
+	for _, level := range []int{gzip.BestSpeed, gzip.BestCompression} {
+		for _, minSize := range []int{0, 64} {
+			opts := []Option{WithChunkSize(1024), WithMinChunkSize(minSize), WithParallelism(2), WithPrioritizedFiles([]string{"file0003"})}
+			fresh := gzipControllerWithLevel(level)()
+			want := buildBlobBytes(t, data, append(opts, WithCompression(fresh))...)
+			got := buildBlobBytes(t, data, append(opts, WithCompressionLevel(level))...)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("gzip output changed for level %d, minimum chunk size %d", level, minSize)
+			}
+		}
+	}
+}
+
+func BenchmarkBuildGzipSmallFiles(b *testing.B) {
+	var src bytes.Buffer
+	tw := tar.NewWriter(&src)
+	for i := range 512 {
+		entry := file(fmt.Sprintf("pkg/%04d", i), compressibleContent(512))
+		if err := entry.appendTar(tw, "", tar.FormatUnknown); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		blob, err := Build(io.NewSectionReader(bytes.NewReader(src.Bytes()), 0, int64(src.Len())), WithParallelism(4))
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, blob)
+		closeErr := blob.Close()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if closeErr != nil {
+			b.Fatal(closeErr)
+		}
 	}
 }
 

@@ -38,6 +38,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/containerd/stargz-snapshotter/estargz/internal/gzipreuse"
 	digest "github.com/opencontainers/go-digest"
 	"github.com/vbatts/tar-split/archive/tar"
 )
@@ -682,6 +683,11 @@ type Writer struct {
 	cur     *gzStream
 	pending *gzStream
 
+	// Build may share a Compressor. Each Writer owns a separate cache.
+	// A pooled encoder can retain its destination, so a pointer into
+	// Writer would keep the entire table of contents alive.
+	gzipCache *gzipreuse.Cache
+
 	// ChunkSize optionally controls the maximum number of bytes
 	// of data of a regular file that can be written in one gzip
 	// stream before a new gzip stream is started.
@@ -773,6 +779,7 @@ func NewWriterWithCompressor(w io.Writer, c Compressor) *Writer {
 		toc:                 &JTOC{Version: 1},
 		diffHash:            sha256.New(),
 		compressor:          c,
+		gzipCache:           new(gzipreuse.Cache),
 		uncompressedCounter: &countWriteFlusher{},
 	}
 }
@@ -805,6 +812,7 @@ func (w *Writer) Close() (digest.Digest, error) {
 // the former into the latter when it ends below MinChunkSize. No stream is
 // left open after it returns.
 func (w *Writer) closeGz() error {
+	defer func() { *w.gzipCache = gzipreuse.Cache{} }()
 	if w.closed {
 		return errors.New("write on closed Writer")
 	}
@@ -868,6 +876,7 @@ func (w *Writer) cutGz() error {
 		// longer needed since it can no longer fold.
 		m.raw = nil
 		w.pending, w.gz = m, nil
+		w.uncompressedCounter.WriteCloser = nil
 	}
 	return nil
 }
@@ -944,7 +953,7 @@ func (w *Writer) condOpenGz() error {
 		sink.w = buf
 		offset = -1
 	}
-	gz, err := w.compressor.Writer(sink)
+	gz, err := w.compressor.Writer(w.gzipCache.Destination(sink, w.compressor))
 	if err != nil {
 		return err
 	}
