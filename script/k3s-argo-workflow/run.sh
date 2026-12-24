@@ -22,7 +22,7 @@ REPO="${CONTEXT}../../"
 K3S_VERSION=main
 K3S_REPO=https://github.com/k3s-io/k3s
 K3S_CONTAINERD_REPO=https://github.com/k3s-io/containerd
-ARGO_VERSION=v3.6.4
+ARGO_VERSION=v4.1.8
 
 K3S_NODE_REPO=ghcr.io/stargz-containers
 K3S_NODE_IMAGE_NAME=k3s
@@ -47,6 +47,8 @@ function argo_yaml() {
     local TMP_CUSTOM_ARGOYAML=$(mktemp)
     cp "${ORG_ARGOYAML}" "${TMP_CUSTOM_ARGOYAML}"
     sed -i 's|containerRuntimeExecutor: docker|containerRuntimeExecutor: pns|g' "${TMP_CUSTOM_ARGOYAML}"
+    # The manifest uses the latest tag even on release branches. Pin the images to match its CRDs and RBAC.
+    sed -i -E 's|(image: quay.io/argoproj/[a-z-]+):latest|\1:'"${ARGO_VERSION}"'|g' "${TMP_CUSTOM_ARGOYAML}"
 
     cat "${TMP_CUSTOM_ARGOYAML}"
 
@@ -84,7 +86,8 @@ function run {
     k3d cluster create "${K3S_CLUSTER_NAME}" --image="${K3S_NODE_IMAGE}" \
         --k3s-arg='--snapshotter='"${SNAPSHOTTER}"'@server:*;agent:*'
     kubectl create ns argo
-    kubectl apply -n argo -f "${CUSTOM_ARGOYAML}"
+    # Some CRDs exceed the annotation size limit of client-side apply
+    kubectl apply --server-side -n argo -f "${CUSTOM_ARGOYAML}"
     # workaround for argo failing to list namespaces
     cat <<EOF | kubectl -n argo apply -f -
 apiVersion: rbac.authorization.k8s.io/v1
@@ -130,6 +133,13 @@ EOF
 
     # Run the workflow and get the elapsed time
     argo submit -n argo --watch "${TMP_GOCI_YAML}"
+    # "argo submit --watch" exits with 0 even if the workflow fails
+    local PHASE=$(argo list -n argo --completed -o json | jq -r '.[0].status.phase')
+    if [ "${PHASE}" != "Succeeded" ] ; then
+        echo "error: workflow finished with phase ${PHASE}" 1>&2
+        kubectl get -n argo pods 1>&2
+        exit 1
+    fi
     local START=$(argo list -n argo --completed -o json | jq -r '.[0].status.startedAt')
     local FINISH=$(argo list -n argo --completed -o json | jq -r '.[0].status.finishedAt')
     local ELAPSED=$(expr $(date --date "${FINISH}" +%s) - $(date --date "${START}" +%s))

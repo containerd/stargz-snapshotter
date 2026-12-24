@@ -276,6 +276,7 @@ jobs:
   test-k3s-argo-workflow:
     runs-on: ubuntu-24.04
     name: K3SArgoWorkflow
+    timeout-minutes: 60
     env:
       RESULT_DIR: ${{ github.workspace }}/argo-workflow/
     steps:
